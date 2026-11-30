@@ -129,6 +129,8 @@ class GeneratorTests(unittest.TestCase):
                         "MIT",
                         "--license",
                         "Apache-2.0",
+                        "--combine",
+                        "AND",
                         "--holder",
                         "Ada",
                         "--year",
@@ -139,10 +141,13 @@ class GeneratorTests(unittest.TestCase):
                 ),
                 0,
             )
-            expected = "Licensing notice\n\n" + app.render("mit", "Ada", "2026")
+            expected = app.render("mit", "Ada", "2026")
             self.assertEqual(
                 output.read_text(encoding="utf-8"),
-                expected + "\n" + app.render("apache-2.0"),
+                "Licensing notice\n\nSPDX-License-Identifier: MIT AND Apache-2.0\n\n"
+                + expected
+                + "\n"
+                + app.render("apache-2.0"),
             )
 
     @unittest.skipUnless(shutil.which("git"), "Git is required")
@@ -187,7 +192,7 @@ class GeneratorTests(unittest.TestCase):
             patch.object(app, "copyright_year", return_value="2026"),
             patch(
                 "builtins.input",
-                side_effect=["1, Apache-2.0", "My Project", "Ada", "y", "yes"],
+                side_effect=["1, Apache-2.0", "OR", "My Project", "Ada", "y", "yes"],
             ),
         ):
             output = Path(directory) / "LICENSE"
@@ -195,8 +200,116 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(app.main(["-o", str(output)]), 0)
             self.assertEqual(
                 output.read_text(encoding="utf-8"),
-                app.render("mit", "Ada", "2026") + "\n" + app.render("apache-2.0"),
+                "SPDX-License-Identifier: MIT OR Apache-2.0\n\n"
+                + app.render("mit", "Ada", "2026")
+                + "\n"
+                + app.render("apache-2.0"),
             )
+
+    def test_interactive_output_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for filename, expected in (
+                (
+                    str(Path(directory) / "Custom License.txt"),
+                    str(Path(directory) / "Custom License.txt"),
+                ),
+                ("", "LICENSE-My-Project"),
+            ):
+                with (
+                    self.subTest(filename=filename),
+                    patch.object(app, "load_config", return_value={}),
+                    patch.object(app, "write_license", return_value=True) as write,
+                    patch("builtins.input", side_effect=[filename, "yes"]) as prompt,
+                ):
+                    self.assertEqual(
+                        app.main(
+                            [
+                                "--license",
+                                "MIT",
+                                "--holder",
+                                "Ada",
+                                "--year",
+                                "2026",
+                                "--project",
+                                "My Project",
+                            ]
+                        ),
+                        0,
+                    )
+                    prompt.assert_any_call("Output filename [LICENSE-My-Project]: ")
+                    self.assertEqual(write.call_args.args[0], Path(expected))
+
+    def test_stdout_and_header(self):
+        from contextlib import redirect_stdout
+
+        cases = (
+            (["--stdout", "--license", "Apache-2.0"], app.render("apache-2.0")),
+            (
+                [
+                    "--spdx-header",
+                    "--license",
+                    "MIT",
+                    "--license",
+                    "Apache-2.0",
+                    "--combine",
+                    "OR",
+                ],
+                "# SPDX-License-Identifier: MIT OR Apache-2.0\n",
+            ),
+            (["--guide"], app.LICENSE_GUIDE + "\n"),
+        )
+        for args, expected in cases:
+            with (
+                self.subTest(args=args),
+                patch.object(app, "load_config", return_value={}),
+                patch(
+                    "builtins.input", side_effect=AssertionError("Unexpected prompt")
+                ),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(app.main(args), 0)
+                self.assertEqual(output.getvalue(), expected)
+        with self.assertRaisesRegex(ValueError, "require AND.*OR"):
+            app.spdx_expression(["mit", "apache-2.0"])
+
+    def test_catalog_detection_and_reuse(self):
+        self.assertTrue(
+            any(key == "apache-2.0" for key, _ in app.search_licenses("apache 2.0"))
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            known = root / "COPYING.txt"
+            known.write_text(app.template("mit"), encoding="utf-8")
+            unknown = root / "LICENSE-custom"
+            unknown.write_text("Custom terms", encoding="utf-8")
+            matches = dict(app.existing_licenses(root))
+            self.assertIn("MIT", matches[known].split(", "))
+            self.assertEqual(matches[unknown], "Unknown license")
+            app.export_reuse(root, ["mit", "apache-2.0"])
+            app.export_reuse(root, ["mit"])
+            exported = root / "LICENSES" / "MIT.txt"
+            self.assertEqual(
+                exported.read_text(encoding="utf-8").rstrip(),
+                app.template("mit").rstrip(),
+            )
+            exported.write_text("Custom terms", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                app.export_reuse(root, ["mit"])
+            self.assertEqual(exported.read_text(encoding="utf-8"), "Custom terms")
+
+    def test_dry_run_never_writes_or_fetches(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(app, "load_config", return_value={}),
+        ):
+            destination = Path(directory) / "LICENSE"
+            args = ["--dry-run", "--license", "MIT", "-o", str(destination)]
+            self.assertEqual(app.main(args), 0)
+            self.assertFalse(destination.exists())
+            destination.write_text("Keep me", encoding="utf-8")
+            self.assertEqual(app.main(args + ["--force"]), 0)
+            self.assertEqual(destination.read_text(encoding="utf-8"), "Keep me")
+            self.urlopen.assert_not_called()
 
     def test_project_filename(self):
         self.assertEqual(app.license_filename(""), "LICENSE")

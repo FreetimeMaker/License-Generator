@@ -8,6 +8,7 @@ BuildArch:      noarch
 BuildRequires:  make
 Requires:       python3 >= 3.9
 Requires:       python3-pyqt6
+Requires:       hicolor-icon-theme
 
 %description
 Generate open-source license files using an interactive CLI or a PyQt6 GUI.

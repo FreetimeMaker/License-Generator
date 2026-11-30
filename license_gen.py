@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import urlopen
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 LICENSES = dict(
     zip(
@@ -217,6 +217,78 @@ def license_filename(project):
     return f"LICENSE-{name[:50]}" if name else "LICENSE"
 
 
+LICENSE_GUIDE = """Which obligations do you want for redistributed code?
+
+Permissive: MIT is short; Apache-2.0 includes an explicit patent grant.
+File-level copyleft: MPL-2.0 generally keeps covered files open when distributed.
+Strong copyleft: GPL-3.0-only generally requires corresponding source when
+covered binaries are distributed. AGPL-3.0-only adds source obligations for
+modified versions users interact with over a network.
+
+Check your dependencies and read the terms before choosing. This guide is not
+legal advice and does not check compatibility or permission to relicense code."""
+
+
+def spdx_expression(keys, operator=None):
+    if len(keys) > 1 and operator not in {"AND", "OR"}:
+        raise ValueError(
+            "Multiple licenses require AND (all apply) or OR (choose one)."
+        )
+    return f" {operator} ".join(LICENSES[key] for key in keys)
+
+
+@lru_cache(maxsize=1)
+def license_catalog():
+    data = json.loads((TEMPLATES_DIR / "spdx-catalog.json").read_text(encoding="utf-8"))
+    return {entry["licenseId"]: entry for entry in data["licenses"]}
+
+
+def search_licenses(query):
+    terms = query.casefold().split()
+    for key, spdx in LICENSES.items():
+        entry = license_catalog().get(spdx, {})
+        name = entry.get("name", spdx)
+        deprecated = " [deprecated]" if entry.get("isDeprecatedLicenseId") else ""
+        label = f"{spdx} — {name}{deprecated}"
+        if all(term in f"{key} {label}".casefold() for term in terms):
+            yield key, label
+
+
+def detect_license(path):
+    try:
+        existing = path.read_text(encoding="utf-8").rstrip("\n")
+    except UnicodeError:
+        return "Unknown license"
+    matches = [
+        spdx for key, spdx in LICENSES.items() if template(key).rstrip("\n") == existing
+    ]
+    return ", ".join(matches) or "Unknown license"
+
+
+def existing_licenses(directory):
+    for path in sorted(directory.iterdir()):
+        if (
+            re.match(r"^(LICENSE|LICENCE|COPYING)(?:$|[._-])", path.name, re.IGNORECASE)
+            and path.is_file()
+        ):
+            yield path, detect_license(path)
+
+
+def export_reuse(directory, keys):
+    folder = directory / "LICENSES"
+    entries = [(folder / f"{LICENSES[key]}.txt", template(key)) for key in keys]
+    for path, text in entries:
+        if path.exists() and path.read_text(encoding="utf-8").rstrip(
+            "\n"
+        ) != text.rstrip("\n"):
+            raise FileExistsError(f"Conflicting license file: {path}")
+    folder.mkdir(parents=True, exist_ok=True)
+    for path, text in entries:
+        if not write_license(path, text.rstrip("\n") + "\n", lambda: False):
+            if path.read_text(encoding="utf-8").rstrip("\n") != text.rstrip("\n"):
+                raise FileExistsError(f"Conflicting license file: {path}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Generate open-source licenses.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
@@ -224,7 +296,36 @@ def main(argv=None):
     mode.add_argument(
         "-q", "--quick", action="store_true", help="Generate without prompting"
     )
+    mode.add_argument(
+        "--stdout", action="store_true", help="Print only the license text"
+    )
+    mode.add_argument(
+        "--guide", action="store_true", help="Show a license chooser guide"
+    )
+    mode.add_argument(
+        "--spdx-header",
+        action="store_true",
+        help="Print a Python SPDX header instead of license text",
+    )
     mode.add_argument("--gui", action="store_true", help="Open the PyQt6 interface")
+    mode.add_argument("--search", metavar="QUERY", help="Search license IDs and names")
+    mode.add_argument(
+        "--detect",
+        type=Path,
+        metavar="DIRECTORY",
+        help="Identify existing license files",
+    )
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report the planned write without making it",
+    )
+    mode.add_argument(
+        "--reuse",
+        type=Path,
+        metavar="DIRECTORY",
+        help="Export license texts to LICENSES/ and print a source header",
+    )
     mode.add_argument("--ls", action="store_true", help="List available licenses")
     mode.add_argument(
         "-i", "--info", metavar="LICENSE", help="Show the original license text"
@@ -239,6 +340,12 @@ def main(argv=None):
     parser.add_argument(
         "--edit", action="store_true", help="Edit the license text before saving"
     )
+    parser.add_argument(
+        "--combine",
+        type=str.upper,
+        choices=("AND", "OR"),
+        help="How multiple licenses apply",
+    )
     parser.add_argument("--holder", help="Specify the copyright holder")
     parser.add_argument("--year", help="Specify the year or year range")
     parser.add_argument("--project", help="Project name for the suggested filename")
@@ -250,6 +357,13 @@ def main(argv=None):
     if args.edit and any(
         (
             args.gui,
+            args.stdout,
+            args.guide,
+            args.search is not None,
+            args.detect is not None,
+            args.dry_run,
+            args.reuse is not None,
+            args.spdx_header,
             args.ls,
             args.info is not None,
             args.sl is not None,
@@ -259,7 +373,24 @@ def main(argv=None):
         )
     ):
         parser.error("--edit is only available when generating a license from the CLI")
+    if args.reuse is not None and (args.output is not None or args.force):
+        parser.error("--reuse cannot be used with --output or --force")
+    if (args.stdout or args.spdx_header) and (args.output is not None or args.force):
+        parser.error(
+            "--stdout and --spdx-header cannot be used with --output or --force"
+        )
     try:
+        if args.search is not None:
+            for _, label in search_licenses(args.search):
+                print(label)
+            return 0
+        if args.detect is not None:
+            for path, match in existing_licenses(args.detect):
+                print(f"{path}: {match}")
+            return 0
+        if args.guide:
+            print(LICENSE_GUIDE)
+            return 0
         if args.ls:
             for key, spdx in LICENSES.items():
                 print(f"{key}: {spdx}")
@@ -285,20 +416,50 @@ def main(argv=None):
             from license_gui import run
 
             return run(config, args.project or "")
+        noninteractive = (
+            args.quick
+            or args.stdout
+            or args.spdx_header
+            or args.dry_run
+            or args.reuse is not None
+        )
         default = config.get("license", "mit")
         keys = (
             [license_key(value) for value in args.license]
             if args.license is not None
-            else ([license_key(default)] if args.quick else choose(default))
+            else ([license_key(default)] if noninteractive else choose(default))
         )
-        labels = ", ".join(LICENSES[key] for key in keys)
+        keys = list(dict.fromkeys(keys))
+        operator = args.combine
+        if len(keys) > 1 and operator is None and not noninteractive:
+            operator = (
+                input("License relationship: AND (all apply) or OR (choose one): ")
+                .strip()
+                .upper()
+            )
+        labels = spdx_expression(keys, operator)
+        if args.dry_run:
+            output = args.output or Path(license_filename(args.project or ""))
+            exists = output.exists() or output.is_symlink()
+            action = (
+                ("Replace" if args.force else "Leave existing file unchanged")
+                if exists
+                else "Create"
+            )
+            print(f"SPDX expression: {labels}\n{action}: {output.absolute()}")
+            return 0
+        if args.reuse is not None:
+            export_reuse(args.reuse, keys)
+        if args.spdx_header or args.reuse is not None:
+            print(f"# SPDX-License-Identifier: {labels}")
+            return 0
         holder = (
             args.holder
             if args.holder is not None
             else config.get("author") or git_author()
         )
         project = args.project
-        if not args.quick:
+        if not noninteractive:
             if project is None:
                 project = input("Project name (optional): ")
             if args.holder is None:
@@ -312,9 +473,20 @@ def main(argv=None):
         text = (
             "\n\n".join(render(key, holder, year).rstrip("\n") for key in keys) + "\n"
         )
+        if len(keys) > 1:
+            text = f"SPDX-License-Identifier: {labels}\n\n{text}"
+        if args.stdout:
+            print(text, end="")
+            return 0
         if args.edit:
             text = edit_text(text)
-        output = args.output or Path(license_filename(project or ""))
+        output = args.output
+        if output is None:
+            suggested = license_filename(project or "")
+            filename = (
+                "" if args.quick else input(f"Output filename [{suggested}]: ").strip()
+            )
+            output = Path(filename or suggested)
         if not args.quick and input(
             f"Write {labels} to {output}? [y/N] "
         ).strip().lower() not in {"y", "yes"}:
@@ -324,7 +496,10 @@ def main(argv=None):
             text,
             lambda: (
                 not args.quick
-                and input(f"Overwrite {output}? [y/N] ").strip().lower() in {"y", "yes"}
+                and input(f"Overwrite {output} ({detect_license(output)})? [y/N] ")
+                .strip()
+                .lower()
+                in {"y", "yes"}
             ),
             args.force,
         ):

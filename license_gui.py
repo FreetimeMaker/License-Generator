@@ -3,16 +3,20 @@
 from pathlib import Path
 
 from license_gen import (
+    LICENSE_GUIDE,
     LICENSES,
     PERSONALIZED,
     VERSION,
     copyright_year,
+    detect_license,
     git_author,
     git_root,
     license_filename,
     license_key,
     render,
     save_config,
+    search_licenses,
+    spdx_expression,
     write_license,
 )
 
@@ -26,6 +30,7 @@ def run(config, project_name=""):
             QFileDialog,
             QFormLayout,
             QHBoxLayout,
+            QInputDialog,
             QLabel,
             QLineEdit,
             QMessageBox,
@@ -41,9 +46,11 @@ def run(config, project_name=""):
             "PyQt6 is missing. Install PyQt6 or your distribution's package."
         ) from error
 
-    app = QApplication([])
+    # Match the desktop entry even when the launcher executes Python directly.
+    app = QApplication(["license-gen"])
     app.setDesktopFileName("license-gen")
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("license-gen.png"))))
+    fallback_icon = QIcon(str(Path(__file__).with_name("license-gen.png")))
+    app.setWindowIcon(QIcon.fromTheme("license-gen", fallback_icon))
     window = QWidget()
     window.setWindowTitle(f"License Generator v{VERSION}")
     window.resize(820, 640)
@@ -51,7 +58,7 @@ def run(config, project_name=""):
     form = QFormLayout()
     layout.addLayout(form)
     selection = QComboBox()
-    for key, label in LICENSES.items():
+    for key, label in search_licenses(""):
         selection.addItem(label, key)
     selection.setCurrentIndex(
         selection.findData(license_key(config.get("license", "mit")))
@@ -66,6 +73,9 @@ def run(config, project_name=""):
     replace = QPushButton("&Replace text")
     template_actions.addWidget(append)
     template_actions.addWidget(replace)
+    search = QLineEdit()
+    search.setPlaceholderText("Filter by SPDX ID or license name")
+    form.addRow("Search licenses:", search)
     form.addRow("&License template:", selection)
     form.addRow(template_actions)
     form.addRow("&Author / copyright holder:", holder)
@@ -92,13 +102,28 @@ def run(config, project_name=""):
     defaults = QPushButton("Save as &default")
     copy = QPushButton("Cop&y")
     save = QPushButton("&Save…")
-    for button in (defaults, copy, save):
+    guide = QPushButton("License guide")
+    header = QPushButton("Copy SPDX header")
+    combine = QPushButton("Combine licenses…")
+    for button in (guide, header, combine, defaults, copy, save):
         actions.addWidget(button)
     suggested_name = license_filename(project.text())
     loaded_key = selection.currentData()
     root = None
     folder = None
     target = None
+    combined_expression = None
+
+    def filter_licenses(query):
+        key = selection.currentData()
+        selection.clear()
+        for match, label in search_licenses(query):
+            selection.addItem(label, match)
+        index = selection.findData(key)
+        selection.setCurrentIndex(index if index >= 0 else 0)
+        for button in (append, replace, defaults):
+            button.setEnabled(selection.count() > 0)
+        header.setEnabled(selection.count() > 0 or combined_expression is not None)
 
     def update_actions():
         has_text = bool(preview.toPlainText().strip())
@@ -106,8 +131,10 @@ def run(config, project_name=""):
         save.setEnabled(has_text and target is not None)
 
     def refresh(force=False):
-        nonlocal loaded_key
+        nonlocal loaded_key, combined_expression
         key = selection.currentData()
+        if key is None:
+            return
         if not force and (preview.document().isModified() or key != loaded_key):
             return
         try:
@@ -123,11 +150,15 @@ def run(config, project_name=""):
                 return
             text = ""
         loaded_key = key
+        combined_expression = None
         preview.setPlainText(text)
         preview.document().setModified(False)
         update_actions()
 
     def append_template():
+        if combined_expression is not None:
+            status.setText("Use Combine licenses to change an explicit combination.")
+            return
         key = selection.currentData()
         try:
             text = render(key, holder.text(), year.text())
@@ -145,6 +176,60 @@ def run(config, project_name=""):
         status.setText(
             f"Appended {LICENSES[key]}. Edit the text to explain how the licenses apply."
         )
+
+    def combine_templates():
+        nonlocal combined_expression
+        selected = selection.currentData()
+        ids, accepted = QInputDialog.getText(
+            window,
+            "Combine licenses",
+            "Enter comma-separated SPDX IDs.",
+            text=LICENSES[selected] if selected else "",
+        )
+        if not accepted:
+            return
+        operator, accepted = QInputDialog.getItem(
+            window,
+            "License relationship",
+            "How do the licenses apply?",
+            ["OR (choose one)", "AND (all apply)"],
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            keys = list(
+                dict.fromkeys(license_key(value.strip()) for value in ids.split(","))
+            )
+            if len(keys) < 2:
+                raise ValueError("Enter at least two distinct license IDs.")
+            expression = spdx_expression(keys, operator.split()[0])
+            texts = [
+                render(key, holder.text(), year.text()).rstrip("\n") for key in keys
+            ]
+        except (OSError, ValueError) as error:
+            status.setText(str(error))
+            return
+        if (
+            preview.document().isModified()
+            and QMessageBox.question(
+                window,
+                "Replace license text?",
+                "Replace the current draft with the combined licenses?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        combined_expression = expression
+        preview.setPlainText(
+            f"SPDX-License-Identifier: {expression}\n\n" + "\n\n".join(texts) + "\n"
+        )
+        preview.document().setModified(True)
+        header.setEnabled(True)
+        status.setText(f"SPDX expression: {expression}")
 
     def replace_template():
         if preview.document().isModified() and preview.toPlainText().strip():
@@ -211,7 +296,7 @@ def run(config, project_name=""):
                 QMessageBox.question(
                     window,
                     "Overwrite file?",
-                    f"Replace the existing file at {target}?",
+                    f"Replace the existing file at {target}?\nDetected: {detect_license(target)}",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
                 )
@@ -246,6 +331,18 @@ def run(config, project_name=""):
     browse.clicked.connect(browse_folder)
     filename.textChanged.connect(update_target)
     preview.textChanged.connect(update_actions)
+
+    def copy_header():
+        expression = combined_expression or spdx_expression([selection.currentData()])
+        app.clipboard().setText(f"# SPDX-License-Identifier: {expression}")
+        status.setText(f"Copied Python SPDX header for {expression}.")
+
+    guide.clicked.connect(
+        lambda: QMessageBox.information(window, "License guide", LICENSE_GUIDE)
+    )
+    header.clicked.connect(copy_header)
+    combine.clicked.connect(combine_templates)
+    search.textChanged.connect(filter_licenses)
     defaults.clicked.connect(persist)
     copy.clicked.connect(lambda: app.clipboard().setText(preview.toPlainText()))
     save.clicked.connect(export)

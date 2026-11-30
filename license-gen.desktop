@@ -5,5 +5,6 @@ Terminal=false
 Exec=license-gen --gui
 Name=License Generator
 Icon=license-gen
+StartupWMClass=license-gen
 Comment=A CLI and GUI License chooser for Open Source Software.
 Categories=Utility;Development;

@@ -8,6 +8,24 @@ The project follows semantic versioning.
 
 No unreleased changes yet.
 
+## 1.3.0 - 2026-11-30
+
+### Added
+
+- Search the SPDX catalog by identifier or license name in the CLI and GUI.
+- Inspect existing license files with `--detect`, and preview a planned write with `--dry-run`.
+- Print license text with `--stdout`, copy Python SPDX headers, and export separate license texts to `LICENSES/` with `--reuse`.
+- Compare permissive and copyleft options with the built-in license guide.
+
+### Changed
+
+- Choose `AND` or `OR` explicitly when combining licenses in the CLI or using the GUI's **Combine licenses** action. Generated combinations include the SPDX expression.
+- Interactive CLI generation prompts for the output filename unless `--output` is supplied.
+
+### Fixed
+
+- Match the Qt window identity to the Linux desktop entry and fall back to the bundled icon if the desktop theme cannot provide it.
+
 ## 1.2.0 - 2026-11-27
 
 ### Added

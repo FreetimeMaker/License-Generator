@@ -21,7 +21,7 @@ Built with **Python 3** and **PyQt6**. The command-line interface uses only the 
 - **Edit, copy, and save** license text from the desktop app, or generate a license directly from the terminal. Select a template and click **Append license** to add it to the same editable document. Use **Replace text** if you want to start over with the selected template.
 - **Copyright details**: Fill in the holder and year for MIT, BSD-2-Clause, and BSD-3-Clause. Interactive CLI generation asks for the project name and author unless you supply `--project` and `--holder`. The author defaults to the saved author or Git user name. The year defaults to the first commit's author year in the current Git repository (or the selected save folder's repository in the GUI); without a commit, it uses the current year. Override it with `--year` or by editing the GUI’s year field.
 - **Shared defaults**: Settings are stored in `$XDG_CONFIG_HOME/license-gen/config.json` or `~/.config/license-gen/config.json`.
-- **Project-specific filenames**: The optional project name changes the suggested filename (for example, `LICENSE-My-Project`), not the license text. The default filename is `LICENSE`. In the GUI, choose a save folder and edit the suggested filename. If the selected folder is inside a Git working tree, the GUI always targets `LICENSE` at the repository root and asks before overwriting it. Git must be installed for repository detection.
+- **Project-specific filenames**: The optional project name changes the suggested filename (for example, `LICENSE-My-Project`), not the license text. The default filename is `LICENSE`. The interactive CLI asks for the output filename; press Enter to keep the suggestion. Use `-o` / `--output` to specify the filename without this prompt. Quick mode also skips it. In the GUI, choose a save folder and edit the suggested filename. If the selected folder is inside a Git working tree, the GUI always targets `LICENSE` at the repository root and asks before overwriting it. Git must be installed for repository detection.
 - **Overwrite protection**: Interactive mode asks before replacing a file. Quick mode requires `--force` to overwrite one.
 
 ### Online and Offline Behavior
@@ -164,11 +164,34 @@ generate-license -q --license BSD-3-Clause --holder 'Ada Example' \
 
 Use `-o LICENSE` to override the project-specific filename. Use `generate-license --help` for all options.
 
-To combine templates in one file, repeat `--license` in the desired order, or enter comma-separated numbers or IDs in the interactive menu (for example, `1, Apache-2.0`). Add `--edit` to open the combined draft in `$VISUAL`, `$EDITOR`, or `vi` before saving:
+To combine templates in one file, repeat `--license`, or enter comma-separated numbers or IDs in the interactive menu. Choose `OR` to offer a choice, or `AND` when all terms apply. Interactive mode asks if you omit `--combine`; noninteractive modes require it for multiple licenses. The generated document starts with the SPDX expression. This does not verify license compatibility or grant permission to relicense third-party work. Add `--edit` to open the draft in `$VISUAL`, `$EDITOR`, or `vi` before saving:
 
 ```sh
-generate-license -q --license MIT --license Apache-2.0 \
+generate-license -q --license MIT --license Apache-2.0 --combine OR \
   --holder 'Ada Example' --edit -o LICENSE
+```
+
+More commands:
+
+```sh
+generate-license --search 'apache 2.0'
+generate-license --detect .
+generate-license --dry-run --license MIT --project 'My Project'
+generate-license --reuse . --license MIT --license Apache-2.0 --combine OR
+```
+
+- `--search` filters the available SPDX IDs and full names. The GUI also has a search field. Deprecated identifiers are marked using the bundled SPDX catalog.
+- `--detect` scans common license filenames in the given directory and reports exact matches against bundled templates (ignoring line endings and trailing newlines). Personalized or otherwise modified text may show as unknown. Interactive overwrite prompts also show the result for the target file.
+- `--dry-run` reports the expression, target path, and planned action without rendering, opening an editor, or writing anything.
+- `--reuse` writes separate, unmodified license texts to `LICENSES/`, refuses conflicting files, and prints a Python SPDX header. Add that header and applicable `SPDX-FileCopyrightText` information to each covered source file yourself; exporting license texts alone does not make the project REUSE-compliant.
+- In the GUI, **Combine licenses…** creates a new draft with an explicit `AND` or `OR` expression. **Copy SPDX header** copies the generated combination, or the selected template if no combination is active. If you manually edit the expression in the draft, update any copied header to match.
+
+Use `--stdout` to print the generated license without prompts or writing a file. Use `--spdx-header` for a Python source header instead of a full license, and `--guide` to compare licensing approaches. The GUI includes the same guide and can copy a Python header for the selected template.
+
+```sh
+generate-license --stdout --license MIT --holder 'Ada Example'
+generate-license --spdx-header --license MIT
+generate-license --guide
 ```
 
 Save and close the editor to continue. If your editor launches in the background, configure it to wait for the draft window to close. An existing output file is still protected unless you confirm the overwrite in interactive mode or use `--force`.

@@ -1,4 +1,4 @@
-VERSION := 1.2.0
+VERSION := 1.3.0
 APP := license-gen
 PREFIX ?= /usr/local
 STAGE_PREFIX ?= /usr
@@ -20,7 +20,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/license-gen.desktop"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/128x128/apps/license-gen.png" "$(DESTDIR)$(PREFIX)/share/$(APP)/license-gen.png"
 	rm -f "$(DESTDIR)$(PREFIX)/share/$(APP)/license_gen.py" "$(DESTDIR)$(PREFIX)/share/$(APP)/license_gui.py"
-	for file in templates/*.txt; do rm -f "$(DESTDIR)$(PREFIX)/share/$(APP)/$$file" || exit; done
+	for file in templates/*.txt templates/spdx-catalog.json; do rm -f "$(DESTDIR)$(PREFIX)/share/$(APP)/$$file" || exit; done
 	rmdir "$(DESTDIR)$(PREFIX)/share/$(APP)/templates" "$(DESTDIR)$(PREFIX)/share/$(APP)" 2>/dev/null || true
 
 
@@ -30,7 +30,7 @@ test:
 stage:
 	install -Dm644 -t "$(DESTDIR)$(APP_DIR)" license_gen.py license_gui.py license-gen.png
 	install -Dm644 -t "$(DESTDIR)$(STAGE_PREFIX)/share/icons/hicolor/128x128/apps" license-gen.png
-	install -Dm644 -t "$(DESTDIR)$(APP_DIR)/templates" templates/*.txt
+	install -Dm644 -t "$(DESTDIR)$(APP_DIR)/templates" templates/*.txt templates/spdx-catalog.json
 	install -Dm644 -t "$(DESTDIR)$(STAGE_PREFIX)/share/applications" license-gen.desktop
 	install -d "$(DESTDIR)$(STAGE_PREFIX)/bin"
 	printf '#!/bin/sh\nexec /usr/bin/python3 -E -B "%s/license_gen.py" "$$@"\n' "$(APP_DIR)" > "$(DESTDIR)$(STAGE_PREFIX)/bin/$(APP)"
